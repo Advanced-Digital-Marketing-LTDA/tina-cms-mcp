@@ -5,6 +5,11 @@ on:
   push:
     branches: [main, codex/tina-mcp-foundation]
 
+# A newer push to a pull request ends its older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   quality:
     runs-on: ubuntu-latest
@@ -17,13 +22,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npm run mutation
       - run: npm audit --omit=dev
 
   verify-tests:
+    needs: quality
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -35,7 +40,41 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Fail new and changed tests that detect nothing
-        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@b76bdd1dc5e39f159e51fdca3b75d7aabf674b86
+        uses: Advanced-Digital-Marketing-LTDA/workflows/verify-tests@b7c51ce179d3837abbc9ed3c3a5ab05f1aacd549
         with:
           base: origin/${{ github.base_ref }}
           tests: 'test/**/*.test.ts'
+
+  mutation:
+    needs: quality
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # It takes about 5 minutes. Reruns and new pushes do not draw a new sample.
+      - name: Mutation test a random sample of the changed lines
+        uses: Advanced-Digital-Marketing-LTDA/workflows/mutation-tests@b7c51ce179d3837abbc9ed3c3a5ab05f1aacd549
+        with:
+          base: origin/${{ github.base_ref }}
+
+  # Last, because it takes the longest.
+  adversarial-review:
+    needs: [quality, verify-tests, mutation]
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    # Langlo PR 204; tools-ref must be the same commit
+    uses: Advanced-Digital-Marketing-LTDA/Langlo/.github/workflows/reusable-adversarial-review.yml@d8eb7d30af784594b5c5e800d99dc9c8d608bba8
+    with:
+      tools-ref: d8eb7d30af784594b5c5e800d99dc9c8d608bba8
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
